@@ -1,0 +1,205 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+
+# Cancel superseded runs on the same PR to save CI minutes
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Least privilege: the workflow only needs to read the repository
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  # ---------------------------------------------------------------
+  # 1. Format – fails fast, no compilation needed
+  # ---------------------------------------------------------------
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - run: cargo fmt --all -- --check
+
+  # ---------------------------------------------------------------
+  # 2. Clippy – lints with warnings as errors
+  # ---------------------------------------------------------------
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Freya system dependencies (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential libssl-dev pkg-config cmake \
+            libgtk-3-dev libclang-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo clippy --all-targets --all-features -- -D warnings
+
+  # ---------------------------------------------------------------
+  # 3. Tests – across Linux, macOS, Windows with nextest
+  # ---------------------------------------------------------------
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Freya system dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential libssl-dev pkg-config cmake \
+            libgtk-3-dev libclang-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
+      - name: Run tests (nextest)
+        run: cargo nextest run --all-features --workspace
+
+      # Doctests are not supported by nextest; run them separately
+      - name: Run doctests
+        run: cargo test --doc --all-features
+
+  # ---------------------------------------------------------------
+  # 4. MSRV – ensures the crate builds on the declared minimum Rust
+  # ---------------------------------------------------------------
+  msrv:
+    name: MSRV (1.80)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Freya system dependencies (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential libssl-dev pkg-config cmake \
+            libgtk-3-dev libclang-dev
+
+      - uses: dtolnay/rust-toolchain@1.80 # replace with your actual MSRV
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Use `cargo check` for speed; it still guarantees the crate compiles
+      - run: cargo check --all-features
+
+  # ---------------------------------------------------------------
+  # 5. Security – audits dependencies for vulnerabilities & licenses
+  # ---------------------------------------------------------------
+  security:
+    name: Dependency Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run cargo-deny
+        uses: EmbarkStudios/cargo-deny-action@v2 # latest is v2.1.1
+
+      - name: Run RustSec audit
+        uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  # ---------------------------------------------------------------
+  # 6. Build examples to WASM – follows Freya web support guidelines
+  # ---------------------------------------------------------------
+  build-examples-wasm:
+    name: Build examples to WASM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Freya system dependencies for Linux
+      - name: Install Freya system dependencies (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential libssl-dev pkg-config cmake \
+            libgtk-3-dev libclang-dev
+
+      # Rust toolchain + the Emscripten target (required by Freya web)
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-emscripten
+
+      # Emscripten 4.0+ is required by Freya's web backend
+      - name: Setup Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.0
+
+      # cargo-web is the tool Freya's web example uses
+      - name: Install cargo-web
+        run: cargo install cargo-web
+
+      # Cache registry/git checkouts (target dirs are per-example)
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+
+      # Build every example that is web-compatible.
+      # Assumes every crate in examples/ can build for wasm.
+      # If some are desktop-only, add a marker check (e.g., skip if no `web` feature).
+      - name: Build examples to WASM
+        run: |
+          set -euo pipefail
+          mkdir -p docs/public/wasm_files
+
+          for dir in examples/*/; do
+            name=$(basename "$dir")
+
+            if [ -f "$dir/Cargo.toml" ]; then
+              echo "==> Building example: $name"
+              pushd "$dir"
+              cargo web build --release --target wasm32-unknown-emscripten
+              popd
+
+              # cargo-web outputs into target/wasm32-unknown-emscripten/release/
+              out="target/wasm32-unknown-emscripten/release"
+
+              mkdir -p "docs/public/wasm_files/$name"
+              cp "$out/$name.js"   "docs/public/wasm_files/$name/" || true
+              cp "$out/$name.wasm" "docs/public/wasm_files/$name/" || true
+              # Copy the auto-generated HTML entry point as well
+              cp "$out/index.html" "docs/public/wasm_files/$name/" || true
+            fi
+          done
+
+      - name: Upload WASM artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-examples
+          path: docs/public/wasm_files/
+          if-no-files-found: error
