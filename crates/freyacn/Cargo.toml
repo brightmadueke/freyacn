@@ -2,26 +2,23 @@
 name = "freyacn"
 version.workspace = true
 edition.workspace = true
-description = "Design-system layer for Freya: JSON themes, Tailwind-inspired utilities, and HTML-like elements sharing one style cascade."
+description = "A Tailwind-inspired design system, styling, and JSON theming layer for Freya UIs."
 license.workspace = true
-readme.workspace = true
-authors.workspace = true
 repository.workspace = true
+authors.workspace = true
 documentation.workspace = true
+readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
 [features]
-hotreload = ["freya/hotreload"]
+shadcn = ["dep:freyacn-shadcn"]
+material3 = ["dep:freyacn-material3"]
+all = ["shadcn", "material3"]
+full = ["shadcn", "material3", ]
 
 [dependencies]
-freya = { version = "0.5.0-rc.13", features = ["icons", "engine"] }
-freya-core = "0.5.0-rc.13"
-freya-icons = { version = "0.5.0-rc.10", features = ["lucide"] }
-freyacn_macros.workspace = true
-paste = "1.0.15"
-rustc-hash = "2.1.3"
-torin = "0.5.0-rc.13"
-serde = "1.0.229"
-serde_json = "1.0.154"
-ureq = "3.5.0"
+freyacn-core = { workspace = true }
+freyacn-macros = { workspace = true }
+freyacn-shadcn = { workspace = true, optional = true }
+freyacn-material3 = { workspace = true, optional = true }
